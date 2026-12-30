@@ -156,6 +156,69 @@
     if (curM > prevM) ga("event", "missao_completada", { total: curM, level: cur.level || 1 });
   }
 
+  // ---- Funil do começo do jogo (GA) ----
+  // Cada etapa é enviada uma única vez por navegador. Quem volta com progresso salvo
+  // não reenvia etapas que já tinha cumprido (nem eventos da introdução, que ele não vê).
+  var FUNNEL_FLAG = "hl_funil_v1";
+  var FUNNEL_STEPS = {
+    first_delivery: "primeira_entrega",
+    first_hack: "primeiro_hack",
+    check_phone: "celular_aberto",
+    buy_firewall: "firewall_comprado",
+  };
+  function setupStartFunnel() {
+    var sent = {};
+    try { sent = JSON.parse(localStorage.getItem(FUNNEL_FLAG) || "null") || {}; } catch (e) {}
+    function once(name, params, silent) {
+      if (sent[name]) return;
+      sent[name] = 1;
+      try { localStorage.setItem(FUNNEL_FLAG, JSON.stringify(sent)); } catch (e) {}
+      if (!silent) ga("event", name, params || {});
+    }
+
+    // Introdução: os botões chamam startGame(); quem tem save entra direto, sem passar por aqui.
+    var origStart = window.startGame;
+    if (typeof origStart === "function") {
+      window.startGame = function () {
+        try {
+          var intro = document.getElementById("intro");
+          var skip = document.getElementById("intro-skip");
+          var hasSave = !!localStorage.getItem(SAVE_KEY);
+          if (!hasSave && intro && skip && intro.style.display !== "none") {
+            var pulou = skip.style.display !== "none";
+            once(pulou ? "intro_pulada" : "intro_concluida", { segundos: Math.round(performance.now() / 1000) });
+          }
+        } catch (e) {}
+        return origStart.apply(this, arguments);
+      };
+    }
+
+    // Primeiros objetivos: renderObjectives() roda a cada ação do jogador.
+    var origRender = window.renderObjectives;
+    if (typeof origRender === "function" && typeof OBJECTIVES !== "undefined") {
+      var first = true;
+      window.renderObjectives = function () {
+        var r = origRender.apply(this, arguments);
+        try {
+          OBJECTIVES.forEach(function (o) {
+            var name = FUNNEL_STEPS[o.id];
+            if (name && !sent[name] && o.check()) once(name, null, first);
+          });
+        } catch (e) {}
+        first = false;
+        return r;
+      };
+    }
+
+    var origMission = window.openMission;
+    if (typeof origMission === "function") {
+      window.openMission = function (id) {
+        once("primeira_missao_aberta", { missao: String(id) });
+        return origMission.apply(this, arguments);
+      };
+    }
+  }
+
   // Embrulha saveGame para: (1) eventos de GA (todos) e (2) push à nuvem (logados).
   function wrapSaveGame(onSave) {
     if (typeof window.saveGame !== "function" || window.__hlWrapped) return;
@@ -298,6 +361,7 @@
 
   // Persistência de mensagens: síncrona e imediata, antes do initGame (onboarding).
   setupMessagePersistence();
+  setupStartFunnel();
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", main);
   else main();
